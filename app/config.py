@@ -40,5 +40,20 @@ DB_PATH: str = os.environ.get("DB_PATH", f"/data/dhcp-{SERVER_ID.lower()}.db")
 #: 对端在 DHCP 报文 server-id 选项中使用的地址
 SERVER_IP: str = os.environ.get("SERVER_IP", f"10.0.0.1" if SERVER_ID == "A" else "10.0.0.2")
 
+#: 本端默认网关（选项 3，以及选项 121 中的 0.0.0.0/0 默认路由）
+DEFAULT_GATEWAY: str = os.environ.get("DEFAULT_GATEWAY", "").strip()
+
+#: 预置的多网段静态路由，格式 "CIDR:下一跳,CIDR:下一跳,..."（最多 48 条）
+ROUTES_RAW: str = os.environ.get("ROUTES", "").strip()
+
+#: 客户端未声明选项 57 时，回包大小上限（字节），RFC 2131 最小可收 576
+DEFAULT_MAX_MSG_SIZE: int = _int("DEFAULT_MAX_MSG_SIZE", 576)
+
+#: 单张路由表最多条数
+MAX_ROUTES: int = _int("MAX_ROUTES", 48)
+
 #: 根页面跳转用的对端浏览器入口（docker-compose 里映射到宿主的端口）
 PEER_DOCS_URL: str = os.environ.get("PEER_DOCS_URL", "/peer-docs/")
+
+#: 经 nginx 门户前缀访问时的应用根路径（compose 中 A=/a, B=/b）；直连端口时留空
+DOC_PREFIX: str = os.environ.get("DOC_PREFIX", "").rstrip("/")

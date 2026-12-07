@@ -11,7 +11,7 @@ import asyncio
 import itertools
 from collections import deque
 
-from . import config
+from . import config, routes
 from .clock import SimClock
 from .storage import LeaseStore
 from .sync_client import SyncClient, SyncUnavailable
@@ -39,6 +39,66 @@ class Engine:
         self._lock = asyncio.Lock()
         self._events: deque[dict] = deque(maxlen=100)
         self._seq = itertools.count(1)
+        # 多网段路由表（/routes/config 可改）与实发路由选项审计日志
+        self.route_log = routes.RouteDeliveryLog(maxlen=100)
+        self.route_table, self.route_source = self._load_route_table()
+
+    def _load_route_table(self) -> tuple[routes.RouteTable, str]:
+        """优先用库内持久化的配置；其次环境变量；最后内置演示表。"""
+        raw = self.store.get_kv(routes.ROUTE_KV_KEY)
+        if raw:
+            try:
+                return routes.RouteTable.from_json(raw), "persisted"
+            except (routes.RouteConfigError, ValueError) as exc:
+                self.log("ROUTE_CFG", f"持久化路由表无效，回退环境/内置表: {exc}")
+        try:
+            table = routes.table_from_env(self.server_id)
+            if table is not None:
+                self.store.set_kv(routes.ROUTE_KV_KEY, table.to_json())
+                return table, "env"
+        except routes.RouteConfigError as exc:
+            self.log("ROUTE_CFG", f"环境变量 ROUTES/DEFAULT_GATEWAY 配置无效，使用内置表: {exc.message}")
+        table = routes.builtin_table(self.server_id)
+        with self.store.lock():
+            self.store.set_kv(routes.ROUTE_KV_KEY, table.to_json())
+        self.log("ROUTE_CFG", f"使用内置多网段路由表：网关 {table.default_gateway}，{len(table.routes)} 条 CIDR")
+        return table, "builtin"
+
+    def update_routes(self, payload: dict) -> routes.RouteTable:
+        """校验并整体替换路由表；校验失败抛 RouteConfigError，原表保持不变。"""
+        table = routes.RouteTable.from_dict(payload)  # 先校验，通过才动状态
+        with self.store.lock():
+            self.store.set_kv(routes.ROUTE_KV_KEY, table.to_json())
+        self.route_table = table
+        self.route_source = "api"
+        self.log("ROUTE_CFG",
+                 f"路由表已更新：默认网关 {table.default_gateway}，{len(table.routes)} 条 CIDR "
+                 f"（策略 {table.overflow_policy}）")
+        return table
+
+    def reset_routes(self) -> routes.RouteTable:
+        """恢复为环境变量或内置表（演示脚本/测试用）。"""
+        try:
+            table = routes.table_from_env(self.server_id)
+            if table is not None:
+                source = "env"
+            else:
+                table, source = routes.builtin_table(self.server_id), "builtin"
+        except routes.RouteConfigError:
+            table, source = routes.builtin_table(self.server_id), "builtin"
+        with self.store.lock():
+            self.store.set_kv(routes.ROUTE_KV_KEY, table.to_json())
+        self.route_table = table
+        self.route_source = source
+        self.log("ROUTE_CFG", f"路由表已重置：网关 {table.default_gateway}，{len(table.routes)} 条 CIDR")
+        return table
+
+    def route_snapshot(self) -> dict:
+        return {
+            "config": self.route_table.to_dict(),
+            "source": self.route_source,
+            "last_delivery": self.route_log.latest(),
+        }
 
     def log(self, kind: str, detail: str) -> None:
         self._events.appendleft(
